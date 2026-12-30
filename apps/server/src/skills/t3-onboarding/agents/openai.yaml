@@ -1,0 +1,4 @@
+interface:
+  display_name: "Workspace onboarding"
+  short_description: "Set up projects and working preferences"
+  default_prompt: "Use $t3-onboarding to set up my workspace."

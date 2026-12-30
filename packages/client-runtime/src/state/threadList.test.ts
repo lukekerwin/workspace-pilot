@@ -1,0 +1,96 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { EnvironmentThreadShell } from "./models.ts";
+import {
+  queueTopic,
+  globalQueuePositions,
+  isBackgroundReference,
+  partitionThreadList,
+} from "./threadList.ts";
+
+function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell {
+  const thread: Partial<EnvironmentThreadShell> = {
+    id: ThreadId.make(id),
+    environmentId: EnvironmentId.make("env-a"),
+    projectId: ProjectId.make("project-a"),
+    title: id,
+    updatedAt: "2026-04-10T00:00:00.000Z",
+    archivedAt: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: ThreadId.make(id) },
+    snoozedUntil,
+  };
+  return thread as EnvironmentThreadShell;
+}
+
+describe("partitionThreadList", () => {
+  it("orders snoozed threads by wake time, missing or invalid wakes first, ties in input order", () => {
+    const partition = partitionThreadList({
+      threads: [
+        shell("late", "2026-04-12T09:00:00.000Z"),
+        shell("tie-a", "2026-04-11T09:00:00.000Z"),
+        shell("invalid", "not a date"),
+        shell("early", "2026-04-10T13:00:00.000Z"),
+        shell("tie-b", "2026-04-11T09:00:00.000Z"),
+        shell("missing", null),
+      ],
+      now: "2026-04-10T12:00:00.000Z",
+      overrideThread: (thread) => ({ section: "snoozed", thread }),
+    });
+
+    expect(partition.snoozedThreads.map((thread) => thread.id)).toEqual([
+      "invalid",
+      "missing",
+      "early",
+      "tie-a",
+      "tie-b",
+      "late",
+    ]);
+  });
+});
+
+it("preserves global positions across filtered subsets and breaks ties consistently", () => {
+  const rows = ["c", "b", "a"].map((key) => ({
+    key,
+    score: key === "c" ? 0 : 1,
+    createdAt: "2026-12-25",
+  }));
+  const positions = globalQueuePositions(rows);
+  expect([...positions]).toEqual([
+    ["c", 1],
+    ["a", 2],
+    ["b", 3],
+  ]);
+  expect(globalQueuePositions(rows.reverse()).get("b")).toBe(3);
+});
+it("only parks quiet Assistant references and releases them on new attention", () => {
+  const ref = {
+    assistant: true,
+    attention: false,
+    hasAction: false,
+    assigned: false,
+    view: "actionable",
+  };
+  expect(isBackgroundReference(ref)).toBe(true);
+  for (const change of [
+    { assistant: false },
+    { attention: true },
+    { assigned: true },
+    { hasAction: true },
+    { view: "send" },
+    { view: "waiting" },
+    { view: "all" },
+  ])
+    expect(isBackgroundReference({ ...ref, ...change })).toBe(false);
+});
+
+it("strips only recognized source and exact account prefixes from queue topics", () => {
+  expect(queueTopic("[Prep] Client: onboarding kickoff", "Client")).toBe("Onboarding kickoff");
+  expect(queueTopic("i123 workflow", null)).toBe("i123 workflow");
+  expect(queueTopic("[Build] ExampleA: API + scheduler", "ExampleA")).toBe("API + scheduler");
+  expect(queueTopic("[Slack] Demo Team | Reply", "Demo Team")).toBe("Reply");
+  expect(queueTopic("Demo Team Services: Reply", "Demo Team")).toBe("Demo Team Services: Reply");
+  expect(queueTopic("[Urgent] Review", "Review")).toBe("[Urgent] Review");
+  expect(queueTopic("ExampleA:", "ExampleA")).toBe("ExampleA:");
+  expect(queueTopic("[Linear] Fix integration", null)).toBe("Fix integration");
+});
